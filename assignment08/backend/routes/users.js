@@ -3,7 +3,7 @@ const bcrypt = require("bcryptjs");
 const User = require("../models/User");
 const Role = require("../models/Role");
 const { authenticate, requirePermission } = require("../middleware/auth");
-const { loadUser } = require("../middleware/load");
+const { loadUser, loadRole } = require("../middleware/load");
 const { missingPermissions, isLastSuperAdmin } = require("../utils/rbac");
 const {
     fail,
@@ -15,6 +15,7 @@ const {
     escapeRegex,
     pageMeta,
     userView,
+    roleSummary,
 } = require("../utils/http");
 
 const router = express.Router();
@@ -157,6 +158,38 @@ router.delete("/:userId", requirePermission("users:delete"), loadUser, async (re
 
     user.status = "deleted";
     await user.save();
+    res.status(204).end();
+});
+
+// UR1. GET /users/:userId/roles – vai trò của người dùng
+router.get("/:userId/roles", requirePermission("users:read"), loadUser, (req, res) => {
+    const roles = req.target.roles.filter((r) => r && r.code).map(roleSummary);
+    res.json({ data: roles, meta: { totalItems: roles.length } });
+});
+
+// UR2. PUT /users/:userId/roles/:roleId – gán vai trò (idempotent)
+router.put("/:userId/roles/:roleId", requirePermission("roles:assign"), loadUser, loadRole, async (req, res) => {
+    const missing = missingPermissions(req.role.permissions, req.permissions);
+    if (missing.length)
+        return fail(res, 403, "PRIVILEGE_ESCALATION", `Không thể gán role '${req.role.code}' vì bạn không có quyền: ${missing.join(", ")}.`);
+
+    await User.updateOne({ _id: req.target._id }, { $addToSet: { roles: req.role._id } }); // không tạo bản trùng
+    res.status(204).end();
+});
+
+// UR3. DELETE /users/:userId/roles/:roleId – gỡ vai trò (idempotent)
+router.delete("/:userId/roles/:roleId", requirePermission("roles:assign"), loadUser, loadRole, async (req, res) => {
+    if (sameId(req.target._id, req.user._id))
+        return fail(res, 403, "SELF_ACTION_FORBIDDEN", "Bạn không thể tự gỡ vai trò của chính mình.");
+
+    const missing = missingPermissions(req.role.permissions, req.permissions);
+    if (missing.length)
+        return fail(res, 403, "PRIVILEGE_ESCALATION", `Không thể gỡ role '${req.role.code}' vì bạn không có quyền: ${missing.join(", ")}.`);
+
+    if (await isLastSuperAdmin(req.target, req.role._id))
+        return fail(res, 409, "LAST_SUPER_ADMIN", "Không thể gỡ vai trò super-admin của super-admin đang hoạt động cuối cùng.");
+
+    await User.updateOne({ _id: req.target._id }, { $pull: { roles: req.role._id } });
     res.status(204).end();
 });
 
