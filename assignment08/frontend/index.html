@@ -91,7 +91,12 @@
         const { useState, useEffect, useCallback, useRef } = React;
 
         // ===================== API =====================
-        const API_BASE = "http://localhost:3001/api/v1";
+        // Chạy local (Live Server) -> Backend local; chạy trên host -> Backend online
+        const PROD_API_BASE = "https://<BACKEND_DOMAIN>/api/v1"; // TODO: thay bằng URL Backend trên Render sau khi deploy
+        const API_BASE = ["localhost", "127.0.0.1"].includes(window.location.hostname)
+            ? "http://localhost:3001/api/v1"
+            : PROD_API_BASE;
+        // Làm Frontend với mock server của giảng viên: const API_BASE = "<MOCK_URL>/good/api/v1";
 
         const TOKEN_KEY = "rbac_token";
         const getToken = () => sessionStorage.getItem(TOKEN_KEY);
