@@ -92,7 +92,7 @@
 
         // ===================== API =====================
         // Chạy local (Live Server) -> Backend local; chạy trên host -> Backend online
-        const PROD_API_BASE = "https://<BACKEND_DOMAIN>/api/v1"; // TODO: thay bằng URL Backend trên Render sau khi deploy
+        const PROD_API_BASE = "https://rbac-backend-20235402.onrender.com/api/v1"; // Backend trên Render
         const API_BASE = ["localhost", "127.0.0.1"].includes(window.location.hostname)
             ? "http://localhost:3001/api/v1"
             : PROD_API_BASE;
