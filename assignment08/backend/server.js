@@ -23,7 +23,7 @@ app.use(express.json({ limit: "100kb" }));
 
 // Routes
 app.use("/api/v1", require("./routes/auth")); // /auth/tokens, /me
-// (các router users/roles/permissions sẽ được gắn ở Bước 2)
+app.use("/api/v1/users", require("./routes/users"));
 
 // 404 cho endpoint không tồn tại
 app.use((req, res) => fail(res, 404, "ENDPOINT_NOT_FOUND", `Không có endpoint ${req.method} ${req.path}.`));
