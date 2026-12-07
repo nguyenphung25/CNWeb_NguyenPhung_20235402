@@ -77,9 +77,9 @@ const USERS = [
     { email: "tuyen.pn235455@sis.hust.edu.vn", fullName: "Phạm Ngọc Tuyên", password: "Member@2026", roles: ["tro-giang"] },
 
     // Các bạn ngồi xung quanh: member
-    { email: "<MSSV_BAN1>@sis.hust.edu.vn", fullName: "<Họ tên bạn 1>", password: "Member@2026", roles: ["member"] },
-    { email: "<MSSV_BAN2>@sis.hust.edu.vn", fullName: "<Họ tên bạn 2>", password: "Member@2026", roles: ["member"] },
-    { email: "<MSSV_BAN3>@sis.hust.edu.vn", fullName: "<Họ tên bạn 3>", password: "Member@2026", roles: ["member"] },
+    { email: "nhung.lh235393@sis.hust.edu.vn", fullName: "Lê Hồng Nhung", password: "Member@2026", roles: ["member"] },
+    { email: "huyen.hth235346@sis.hust.edu.vn", fullName: "Hoàng Thị Hà Huyền", password: "Member@2026", roles: ["member"] },
+    { email: "huong.nt235343@sis.hust.edu.vn", fullName: "Nguyễn Thanh Hương", password: "Member@2026", roles: ["member"] },
 
     // 4 tài khoản riêng cho giảng viên (không dùng mật khẩu cá nhân)
     { email: "gv.admin@it4409.vn", fullName: "Giảng viên Super Admin", password: "GvAdmin@2026", roles: ["super-admin"] },
