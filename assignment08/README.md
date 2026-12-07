@@ -31,11 +31,11 @@ Không mở bằng `file://` (origin `null` bị CORS chặn).
 
 ## Triển khai
 
-1. **Backend (Render):** New → Web Service → chọn repo, *Root Directory* `backend`,
+1. **Backend (Render):** New → Web Service → chọn repo, *Root Directory* `assignment08/backend`,
    *Build Command* `npm ci`, *Start Command* `node server.js`; nhập các biến môi trường ở trên
    (hoặc dùng Blueprint [`render.yaml`](render.yaml)).
 2. **MongoDB Atlas:** Network Access cho phép `0.0.0.0/0` (IP của Render thay đổi).
-3. **Frontend (Netlify/Vercel/GitHub Pages):** publish thư mục `frontend/`;
+3. **Frontend (Netlify/Vercel/GitHub Pages):** publish thư mục `assignment08/frontend/` (hoặc dùng GitHub Pages của repo: `https://nguyenphung25.github.io/CNWeb_NguyenPhung_20235402/assignment08/frontend/`);
    sửa `PROD_API_BASE` trong `index.html` thành `https://<backend-domain>/api/v1`.
 4. Thêm origin của Frontend online vào `CORS_ORIGINS` trên Render.
 

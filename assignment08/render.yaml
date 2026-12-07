@@ -6,7 +6,7 @@ services:
     runtime: node
     plan: free
     region: singapore
-    rootDir: backend
+    rootDir: assignment08/backend
     buildCommand: npm ci
     startCommand: node server.js
     envVars:
