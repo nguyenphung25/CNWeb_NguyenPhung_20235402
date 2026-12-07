@@ -68,7 +68,7 @@ const ROLES = [
 // TODO: thay toàn bộ dữ liệu trong <...> bằng thông tin THẬT (mục 1.11 "Dữ liệu tối thiểu")
 const USERS = [
     // Bản thân: vị trí đầu tiên, super-admin
-    { email: "<MSSV>@sis.hust.edu.vn", fullName: "<Họ tên của bạn>", phone: null, password: "Admin@2026", roles: ["super-admin"] },
+    { email: "Phung.NTG235402@sis.hust.edu.vn", fullName: "Nguyễn Trần Gia Phụng", phone: null, password: "Admin@2026", roles: ["super-admin"] },
 
     // Thành viên nhóm BTL: ít nhất 1 user-manager, 1 auditor
     { email: "<MSSV_TV1>@sis.hust.edu.vn", fullName: "<Họ tên thành viên 1>", password: "Member@2026", roles: ["user-manager"] },
