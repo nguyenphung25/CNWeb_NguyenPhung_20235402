@@ -14,6 +14,10 @@ services:
         value: "22"
       - key: ACCESS_TOKEN_TTL
         value: "3600"
+      - key: REFRESH_TOKEN_TTL
+        value: "604800"
+      - key: TRUST_PROXY
+        value: "1"
       - key: MONGODB_URI
         sync: false
       - key: JWT_SECRET

@@ -5,6 +5,10 @@ const cors = require("cors");
 const { fail, detail } = require("./utils/http");
 
 const app = express();
+// Sau reverse proxy của host (Render): đọc IP thật của client từ X-Forwarded-For (dùng cho nhật ký thao tác)
+app.set("trust proxy", Number(process.env.TRUST_PROXY || 0));
+// Tắt ETag tự động của Express: ETag chỉ dùng ở những endpoint chọn lọc (utils/http.js – sendWithETag)
+app.set("etag", false);
 
 // CORS: chỉ cho phép các origin trong danh sách trắng (KHÔNG dùng cors() mở cho mọi origin)
 const allowed = (process.env.CORS_ORIGINS || "")
@@ -15,8 +19,8 @@ app.use(
     cors({
         origin: (origin, cb) => cb(null, !origin || allowed.includes(origin)),
         methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allowedHeaders: ["Authorization", "Content-Type"],
-        exposedHeaders: ["Location"],
+        allowedHeaders: ["Authorization", "Content-Type", "If-None-Match"],
+        exposedHeaders: ["Location", "ETag", "Retry-After"],
     })
 );
 app.use(express.json({ limit: "100kb" }));
@@ -26,6 +30,7 @@ app.use("/api/v1", require("./routes/auth")); // /auth/tokens, /me
 app.use("/api/v1/users", require("./routes/users"));
 app.use("/api/v1/roles", require("./routes/roles"));
 app.use("/api/v1/permissions", require("./routes/permissions"));
+app.use("/api/v1/audit-logs", require("./routes/auditLogs"));
 
 // 404 cho endpoint không tồn tại
 app.use((req, res) => fail(res, 404, "ENDPOINT_NOT_FOUND", `Không có endpoint ${req.method} ${req.path}.`));

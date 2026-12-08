@@ -1,9 +1,10 @@
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
+const Session = require("../models/Session");
 require("../models/Role"); // đăng ký model Role để populate("roles") hoạt động
 const { fail } = require("../utils/http");
 
-// Xác thực: đọc Bearer token, kiểm tra chữ ký, nạp user và quyền hiệu lực
+// Xác thực: đọc Bearer token, kiểm tra chữ ký, kiểm tra phiên, nạp user và quyền hiệu lực
 async function authenticate(req, res, next) {
     const match = (req.get("Authorization") || "").match(/^Bearer\s+(.+)$/i);
     if (!match) {
@@ -19,13 +20,21 @@ async function authenticate(req, res, next) {
             : fail(res, 401, "INVALID_TOKEN", "Access token không hợp lệ.");
     }
 
-    const user = await User.findById(payload.sub).populate("roles");
+    // [Mở rộng] Token phải gắn với một phiên còn hiệu lực (đã đăng xuất -> phiên bị thu hồi -> 401 ngay)
+    const [user, session] = await Promise.all([
+        User.findById(payload.sub).populate("roles"),
+        payload.sid ? Session.findById(payload.sid) : null,
+    ]);
+    if (!session || !session.isActive() || String(session.user) !== String(payload.sub)) {
+        return fail(res, 401, "SESSION_REVOKED", "Phiên đăng nhập đã kết thúc. Vui lòng đăng nhập lại.");
+    }
     if (!user || user.status !== "active") {
         return fail(res, 401, "INVALID_TOKEN", "Phiên đăng nhập không còn hiệu lực.");
     }
 
     // Quyền hiệu lực = HỢP các permission của mọi role, tra lại ở MỖI request (BR-07)
     req.user = user;
+    req.authSession = session;
     req.permissions = new Set(user.roles.flatMap((r) => r.permissions));
     next();
 }

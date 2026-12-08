@@ -2,9 +2,11 @@ const express = require("express");
 const bcrypt = require("bcryptjs");
 const User = require("../models/User");
 const Role = require("../models/Role");
+const Permission = require("../models/Permission");
 const { authenticate, requirePermission } = require("../middleware/auth");
 const { loadUser, loadRole } = require("../middleware/load");
 const { missingPermissions, isLastSuperAdmin } = require("../utils/rbac");
+const { audit } = require("../utils/audit");
 const {
     fail,
     detail,
@@ -16,14 +18,16 @@ const {
     pageMeta,
     userView,
     roleSummary,
+    sendWithETag,
+    PASSWORD_RE,
 } = require("../utils/http");
 
 const router = express.Router();
 router.use(authenticate); // mọi endpoint dưới đây đều cần đăng nhập
 
-const PASSWORD_RE = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
 const USER_STATUSES = ["active", "locked"];
 const sameId = (a, b) => String(a) === String(b);
+const userTarget = (u) => ({ type: "user", id: u._id, label: u.email });
 
 // Chuyển lỗi validate của Mongoose thành details[]
 const schemaDetails = (doc) =>
@@ -110,11 +114,12 @@ router.post("/", requirePermission("users:create"), async (req, res) => {
     draft.roles = roles.map((r) => r._id);
     const user = await draft.save();
     await user.populate("roles");
+    await audit(req, "user.create", userTarget(user), { roles: user.roles.map((r) => r.code) });
     res.status(201).location(`${req.baseUrl}/${user._id}`).json(userView(user));
 });
 
 // U3. GET /users/:userId – chi tiết
-router.get("/:userId", requirePermission("users:read"), loadUser, (req, res) => res.json(userView(req.target)));
+router.get("/:userId", requirePermission("users:read"), loadUser, (req, res) => sendWithETag(req, res, userView(req.target)));
 
 // U4. PATCH /users/:userId – cập nhật một phần, khóa/mở khóa
 router.patch("/:userId", requirePermission("users:update"), loadUser, async (req, res) => {
@@ -144,7 +149,13 @@ router.patch("/:userId", requirePermission("users:update"), loadUser, async (req
             detail("email", "DUPLICATE", "Email đã được sử dụng."),
         ]);
 
+    const changed = user.modifiedPaths();
+    const statusChange = user.isModified("status") ? user.status : null;
     await user.save(); // save() chạy lại validator của schema; lỗi -> 400 ở error handler
+    if (changed.length) {
+        const action = statusChange === "locked" ? "user.lock" : statusChange === "active" ? "user.unlock" : "user.update";
+        await audit(req, action, userTarget(user), { fields: changed });
+    }
     res.json(userView(user));
 });
 
@@ -158,6 +169,7 @@ router.delete("/:userId", requirePermission("users:delete"), loadUser, async (re
 
     user.status = "deleted";
     await user.save();
+    await audit(req, "user.delete", userTarget(user));
     res.status(204).end();
 });
 
@@ -173,7 +185,8 @@ router.put("/:userId/roles/:roleId", requirePermission("roles:assign"), loadUser
     if (missing.length)
         return fail(res, 403, "PRIVILEGE_ESCALATION", `Không thể gán role '${req.role.code}' vì bạn không có quyền: ${missing.join(", ")}.`);
 
-    await User.updateOne({ _id: req.target._id }, { $addToSet: { roles: req.role._id } }); // không tạo bản trùng
+    const { modifiedCount } = await User.updateOne({ _id: req.target._id }, { $addToSet: { roles: req.role._id } }); // không tạo bản trùng
+    if (modifiedCount) await audit(req, "user.role_assign", userTarget(req.target), { role: req.role.code });
     res.status(204).end();
 });
 
@@ -189,8 +202,26 @@ router.delete("/:userId/roles/:roleId", requirePermission("roles:assign"), loadU
     if (await isLastSuperAdmin(req.target, req.role._id))
         return fail(res, 409, "LAST_SUPER_ADMIN", "Không thể gỡ vai trò super-admin của super-admin đang hoạt động cuối cùng.");
 
-    await User.updateOne({ _id: req.target._id }, { $pull: { roles: req.role._id } });
+    const { modifiedCount } = await User.updateOne({ _id: req.target._id }, { $pull: { roles: req.role._id } });
+    if (modifiedCount) await audit(req, "user.role_remove", userTarget(req.target), { role: req.role.code });
     res.status(204).end();
+});
+
+// [Mở rộng] GET /users/:userId/permissions – quyền hiệu lực của người dùng và NGUỒN GỐC (vai trò nào cấp)
+router.get("/:userId/permissions", requirePermission("users:read", "roles:read"), loadUser, async (req, res) => {
+    const roles = req.target.roles.filter((r) => r && r.code);
+    const grantedBy = new Map(); // mã quyền -> các vai trò cấp quyền đó
+    for (const r of roles) for (const p of r.permissions) grantedBy.set(p, [...(grantedBy.get(p) || []), roleSummary(r)]);
+
+    const perms = await Permission.find({ code: { $in: [...grantedBy.keys()] } }).sort({ resource: 1, code: 1 });
+    const data = perms.map((p) => ({
+        code: p.code,
+        resource: p.resource,
+        action: p.action,
+        description: p.description,
+        grantedBy: grantedBy.get(p.code),
+    }));
+    res.json({ data, meta: { totalItems: data.length } });
 });
 
 module.exports = router;

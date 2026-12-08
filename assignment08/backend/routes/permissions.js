@@ -1,7 +1,7 @@
 const express = require("express");
 const Permission = require("../models/Permission");
 const { authenticate, requirePermission } = require("../middleware/auth");
-const { fail, detail } = require("../utils/http");
+const { fail, detail, sendWithETag } = require("../utils/http");
 
 const router = express.Router();
 router.use(authenticate);
@@ -17,7 +17,8 @@ router.get("/", requirePermission("permissions:read"), async (req, res) => {
     const filter = resource ? { resource: resource.trim() } : {};
     const perms = await Permission.find(filter).sort({ resource: 1, code: 1 });
     const data = perms.map((p) => ({ code: p.code, resource: p.resource, action: p.action, description: p.description }));
-    res.json({ data, meta: { totalItems: data.length } });
+    // [Mở rộng] Danh mục quyền gần như không đổi -> ETag giúp trả 304 (không gửi lại body) khi client đã có bản mới nhất
+    sendWithETag(req, res, { data, meta: { totalItems: data.length } });
 });
 
 module.exports = router;

@@ -4,6 +4,8 @@ const bcrypt = require("bcryptjs");
 const Permission = require("./models/Permission");
 const Role = require("./models/Role");
 const User = require("./models/User");
+const Session = require("./models/Session");
+const AuditLog = require("./models/AuditLog");
 
 // ---------- 1. Danh mục quyền (cố định) ----------
 const PERMISSIONS = [
@@ -95,8 +97,14 @@ const USERS = [
         }
 
         await mongoose.connect(process.env.MONGODB_URI);
-        await Promise.all([Permission.deleteMany({}), Role.deleteMany({}), User.deleteMany({})]);
-        await Promise.all([Permission.init(), Role.init(), User.init()]); // tạo unique index
+        await Promise.all([
+            Permission.deleteMany({}),
+            Role.deleteMany({}),
+            User.deleteMany({}),
+            Session.deleteMany({}), // [Mở rộng] phiên đăng nhập
+            AuditLog.deleteMany({}), // [Mở rộng] nhật ký thao tác
+        ]);
+        await Promise.all([Permission.init(), Role.init(), User.init(), Session.init(), AuditLog.init()]); // tạo index
 
         await Permission.insertMany(PERMISSIONS);
         const roles = await Role.insertMany(ROLES);

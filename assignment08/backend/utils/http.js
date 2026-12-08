@@ -1,4 +1,8 @@
+const crypto = require("crypto");
 const mongoose = require("mongoose");
+
+// Mật khẩu mạnh: ≥ 8 ký tự, có chữ hoa, chữ số và ký tự đặc biệt
+const PASSWORD_RE = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
 
 // Gửi lỗi theo định dạng thống nhất { error: { code, message, details? } }
 function fail(res, status, code, message, details) {
@@ -83,7 +87,24 @@ function roleView(r, userCount) {
     };
 }
 
+// [Mở rộng] Trả JSON kèm ETag (băm nội dung). Client gửi lại If-None-Match trùng -> 304 Not Modified, không có body.
+// Cache-Control "private, no-cache": trình duyệt được lưu nhưng PHẢI hỏi lại server trước khi dùng (dữ liệu theo người dùng).
+function sendWithETag(req, res, body) {
+    const json = JSON.stringify(body);
+    const etag = `"${crypto.createHash("sha1").update(json).digest("base64url")}"`;
+    res.set({ ETag: etag, "Cache-Control": "private, no-cache" });
+
+    const ifNoneMatch = (req.get("If-None-Match") || "")
+        .split(",")
+        .map((s) => s.trim().replace(/^W\//, ""));
+    if (ifNoneMatch.includes(etag) || ifNoneMatch.includes("*")) return res.status(304).end();
+
+    res.type("application/json").send(json);
+}
+
 module.exports = {
+    PASSWORD_RE,
+    sendWithETag,
     fail,
     detail,
     notAllowedFields,

@@ -5,12 +5,25 @@ const Permission = require("../models/Permission");
 const { authenticate, requirePermission } = require("../middleware/auth");
 const { loadRole } = require("../middleware/load");
 const { missingPermissions } = require("../utils/rbac");
-const { fail, detail, notAllowedFields, parsePaging, parseSort, escapeRegex, pageMeta, roleView } = require("../utils/http");
+const { audit } = require("../utils/audit");
+const {
+    fail,
+    detail,
+    notAllowedFields,
+    parsePaging,
+    parseSort,
+    escapeRegex,
+    pageMeta,
+    roleView,
+    userView,
+    sendWithETag,
+} = require("../utils/http");
 
 const router = express.Router();
 router.use(authenticate);
 
 // Số người dùng (chưa bị xóa) đang mang role
+const roleTarget = (r) => ({ type: "role", id: r._id, label: r.code });
 const countUsers = (roleId) => User.countDocuments({ roles: roleId, status: { $ne: "deleted" } });
 
 // Kiểm tra mảng mã quyền: đúng kiểu và tồn tại trong danh mục
@@ -89,12 +102,13 @@ router.post("/", requirePermission("roles:create"), async (req, res) => {
 
     draft.permissions = perms;
     const role = await draft.save();
+    await audit(req, "role.create", roleTarget(role), { permissions: role.permissions });
     res.status(201).location(`${req.baseUrl}/${role._id}`).json(roleView(role, 0));
 });
 
 // R3. GET /roles/:roleId – chi tiết
 router.get("/:roleId", requirePermission("roles:read"), loadRole, async (req, res) => {
-    res.json(roleView(req.role, await countUsers(req.role._id)));
+    sendWithETag(req, res, roleView(req.role, await countUsers(req.role._id)));
 });
 
 // R4. PATCH /roles/:roleId – chỉ sửa name, description
@@ -105,7 +119,9 @@ router.patch("/:roleId", requirePermission("roles:update"), loadRole, async (req
 
     const role = req.role;
     for (const k of ["name", "description"]) if (k in body) role[k] = body[k];
+    const changed = role.modifiedPaths();
     await role.save();
+    if (changed.length) await audit(req, "role.update", roleTarget(role), { fields: changed });
     res.json(roleView(role, await countUsers(role._id)));
 });
 
@@ -119,6 +135,7 @@ router.delete("/:roleId", requirePermission("roles:delete"), loadRole, async (re
 
     await role.deleteOne();
     await User.updateMany({ roles: role._id }, { $pull: { roles: role._id } }); // dọn tham chiếu ở user đã xóa mềm
+    await audit(req, "role.delete", roleTarget(role));
     res.status(204).end();
 });
 
@@ -126,7 +143,7 @@ router.delete("/:roleId", requirePermission("roles:delete"), loadRole, async (re
 router.get("/:roleId/permissions", requirePermission("roles:read"), loadRole, async (req, res) => {
     const perms = await Permission.find({ code: { $in: req.role.permissions } }).sort({ resource: 1, code: 1 });
     const data = perms.map((p) => ({ code: p.code, resource: p.resource, action: p.action, description: p.description }));
-    res.json({ data, meta: { totalItems: data.length } });
+    sendWithETag(req, res, { data, meta: { totalItems: data.length } });
 });
 
 // RP2. PUT /roles/:roleId/permissions – thay toàn bộ bộ quyền
@@ -151,7 +168,28 @@ router.put("/:roleId/permissions", requirePermission("roles:update"), loadRole, 
 
     role.permissions = next;
     await role.save();
+    if (added.length || removed.length) await audit(req, "role.permissions_replace", roleTarget(role), { added, removed });
     res.json(roleView(role, await countUsers(role._id)));
+});
+
+// [Mở rộng] GET /roles/:roleId/users – người dùng (chưa xóa) đang mang vai trò, có phân trang
+router.get("/:roleId/users", requirePermission("roles:read", "users:read"), loadRole, async (req, res) => {
+    const details = [];
+    const { page, limit } = parsePaging(req.query, details);
+    if (req.query.status !== undefined && !["active", "locked"].includes(req.query.status))
+        details.push(detail("status", "INVALID_VALUE", "status phải là active hoặc locked."));
+    if (details.length) return fail(res, 400, "INVALID_QUERY_PARAMETER", "Tham số truy vấn không hợp lệ.", details);
+
+    const filter = { roles: req.role._id, status: req.query.status || { $ne: "deleted" } };
+    const [items, totalItems] = await Promise.all([
+        User.find(filter)
+            .sort({ createdAt: -1, _id: 1 })
+            .skip((page - 1) * limit)
+            .limit(limit)
+            .populate("roles"),
+        User.countDocuments(filter),
+    ]);
+    res.json({ data: items.map(userView), meta: pageMeta(page, limit, totalItems) });
 });
 
 module.exports = router;
