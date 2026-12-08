@@ -56,6 +56,7 @@
 
         .modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .4); display: flex; align-items: center; justify-content: center; z-index: 50; }
         .modal-content { background: #fff; width: 460px; max-height: 90vh; overflow-y: auto; padding: 20px; border-radius: 8px; }
+        .modal-content.wide { width: 720px; }
         .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
         .pagination { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
         .perm-group { border: 1px solid #eee; border-radius: 6px; margin: 8px 0; padding: 4px 12px 10px; }
@@ -78,6 +79,7 @@
             .tabs { overflow-x: auto; }
             .tabs button { flex: 1 0 auto; }
             .modal-content { width: 95%; padding: 16px; }
+            .modal-content.wide { width: 95%; }
             .check input { min-width: 22px; min-height: 22px; }
             .profile th { width: 120px; }
             .toast { left: 12px; right: 12px; max-width: none; }
@@ -99,10 +101,35 @@
         // Làm Frontend với mock server của giảng viên: const API_BASE = "<MOCK_URL>/good/api/v1";
 
         const TOKEN_KEY = "rbac_token";
+        const REFRESH_KEY = "rbac_refresh"; // [Mở rộng] refresh token
         const getToken = () => sessionStorage.getItem(TOKEN_KEY);
         const setToken = (t) => (t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY));
+        const saveTokens = (data) => {
+            setToken(data.accessToken);
+            if (data.refreshToken) sessionStorage.setItem(REFRESH_KEY, data.refreshToken);
+        };
+        const clearTokens = () => {
+            setToken(null);
+            sessionStorage.removeItem(REFRESH_KEY);
+        };
 
         const api = axios.create({ baseURL: API_BASE, timeout: 10000 });
+
+        // [Mở rộng] Làm mới token. Nhiều request cùng gặp TOKEN_EXPIRED chỉ gọi refresh MỘT lần (dùng chung 1 promise),
+        // vì refresh token bị xoay vòng: gửi 2 lần cùng một refresh token, lần 2 sẽ bị server coi là dùng lại và thu hồi phiên.
+        let refreshing = null;
+        function refreshTokens() {
+            if (!refreshing) {
+                refreshing = (async () => {
+                    const refreshToken = sessionStorage.getItem(REFRESH_KEY);
+                    if (!refreshToken) throw new Error("NO_REFRESH_TOKEN");
+                    // Dùng axios gốc (không qua interceptor của api) để tránh vòng lặp refresh
+                    const { data } = await axios.post(`${API_BASE}/auth/tokens`, { grantType: "refresh_token", refreshToken }, { timeout: 10000 });
+                    saveTokens(data);
+                })().finally(() => { refreshing = null; });
+            }
+            return refreshing;
+        }
 
         // Request interceptor: tự gắn Bearer token cho MỌI request
         api.interceptors.request.use((config) => {
@@ -114,7 +141,7 @@
         // Response interceptor: chuẩn hóa lỗi thành { status, code, message, details } + xử lý 401 tập trung
         api.interceptors.response.use(
             (res) => res,
-            (error) => {
+            async (error) => {
                 if (!error.response) {
                     return Promise.reject({
                         status: 0,
@@ -132,9 +159,21 @@
                     message: data?.error?.message || `Lỗi ${status}`,
                     details: data?.error?.details || [],
                 };
-                if (status === 401 && !error.config.url.endsWith("/auth/tokens")) {
-                    setToken(null);
-                    window.dispatchEvent(new Event("auth:expired")); // App lắng nghe để về màn hình đăng nhập
+                const config = error.config;
+                const isLogin = config.url.endsWith("/auth/tokens") && config.method === "post";
+                // [Mở rộng] Access token hết hạn -> dùng refresh token lấy token mới rồi GỬI LẠI request (chỉ thử 1 lần)
+                if (status === 401 && err.code === "TOKEN_EXPIRED" && !config._retried) {
+                    config._retried = true;
+                    try {
+                        await refreshTokens();
+                        return api(config); // request interceptor gắn access token mới
+                    } catch {
+                        // refresh thất bại (hết hạn / bị thu hồi) -> xử lý như 401 bên dưới
+                    }
+                }
+                if (status === 401 && !isLogin) {
+                    clearTokens();
+                    if (!config.silent401) window.dispatchEvent(new Event("auth:expired")); // App lắng nghe để về màn hình đăng nhập
                 }
                 return Promise.reject(err);
             }
@@ -189,8 +228,14 @@
                 return () => window.removeEventListener("auth:expired", onExpired);
             }, [notify]);
 
-            const logout = () => {
-                setToken(null);
+            // [Mở rộng] Đăng xuất phía server: thu hồi phiên (access token + refresh token hết hiệu lực ngay)
+            const logout = async (scope) => {
+                try {
+                    await api.delete("/auth/tokens", { params: scope ? { scope } : {}, silent401: true });
+                } catch {
+                    // phiên đã hết hạn / mất mạng: vẫn xóa token phía trình duyệt
+                }
+                clearTokens();
                 setMe(null);
                 setTab("users");
             };
@@ -200,6 +245,7 @@
             const tabs = [
                 can(me, "users:read") && { key: "users", label: "Người dùng" },
                 can(me, "roles:read") && { key: "roles", label: "Vai trò" },
+                can(me, "users:read") && can(me, "roles:read") && { key: "audit", label: "Nhật ký" },
                 me && { key: "me", label: "Hồ sơ của tôi" },
             ].filter(Boolean);
             const current = tabs.some((t) => t.key === tab) ? tab : tabs[0]?.key;
@@ -218,7 +264,7 @@
                                         {me.roles.map((r) => <span key={r.id} className="badge">{r.name}</span>)}
                                     </div>
                                 </div>
-                                <button onClick={logout}>Đăng xuất</button>
+                                <button onClick={() => logout()}>Đăng xuất</button>
                             </div>
                             <div className="tabs">
                                 {tabs.map((t) => (
@@ -229,7 +275,8 @@
                             </div>
                             {current === "users" && <UsersPage me={me} notify={notify} reloadMe={loadMe} />}
                             {current === "roles" && <RolesPage me={me} notify={notify} reloadMe={loadMe} />}
-                            {current === "me" && <MyProfile me={me} />}
+                            {current === "audit" && <AuditLogPage notify={notify} reloadMe={loadMe} />}
+                            {current === "me" && <MyProfile me={me} notify={notify} reloadMe={loadMe} onLogoutAll={() => logout("all")} />}
                         </>
                     )}
                     {toast && <div className={`toast ${toast.type}`}>{toast.text}</div>}
@@ -254,10 +301,10 @@
                         email: form.email.trim(),
                         password: form.password,
                     });
-                    setToken(data.accessToken);
+                    saveTokens(data); // access token + refresh token
                     await onLoggedIn();
                 } catch (err) {
-                    setError(err.message); // 401 sai thông tin, 403 bị khóa, 0 lỗi mạng
+                    setError(err.message); // 401 sai thông tin, 403 bị khóa, 429 sai quá nhiều lần, 0 lỗi mạng
                 } finally {
                     setLoading(false);
                 }
@@ -294,6 +341,7 @@
             const [roles, setRoles] = useState([]);
             const [editing, setEditing] = useState(undefined); // undefined: đóng, null: thêm mới, object: sửa
             const [assigning, setAssigning] = useState(null);
+            const [viewingPerms, setViewingPerms] = useState(null); // [Mở rộng] xem quyền hiệu lực
 
             const handleError = useCallback(async (err) => {
                 notify("error", err.message);
@@ -382,7 +430,7 @@
                         {can(me, "users:create") && <button className="primary" onClick={() => setEditing(null)}>+ Thêm</button>}
                     </div>
                     <UserTable users={users} me={me} offset={(meta.page - 1) * meta.limit}
-                        onEdit={setEditing} onAssign={setAssigning} onToggleLock={toggleLock} onDelete={deleteUser} />
+                        onEdit={setEditing} onAssign={setAssigning} onViewPerms={setViewingPerms} onToggleLock={toggleLock} onDelete={deleteUser} />
                     <Pagination meta={meta} limit={limit} onPageChange={setPage} onLimitChange={changeFilter(setLimit)} />
                     {editing !== undefined && (
                         <UserModal user={editing} roles={roles} me={me} notify={notify} onError={handleError}
@@ -393,6 +441,9 @@
                         <RoleAssignModal user={assigning} roles={roles} me={me} notify={notify} reloadMe={reloadMe}
                             onClose={() => setAssigning(null)}
                             onSaved={() => { setAssigning(null); fetchUsers(); }} />
+                    )}
+                    {viewingPerms && (
+                        <UserPermissionsModal user={viewingPerms} onError={handleError} onClose={() => setViewingPerms(null)} />
                     )}
                 </div>
             );
@@ -414,7 +465,7 @@
         }
 
         // ===================== UserTable =====================
-        function UserTable({ users, me, offset, onEdit, onAssign, onToggleLock, onDelete }) {
+        function UserTable({ users, me, offset, onEdit, onAssign, onViewPerms, onToggleLock, onDelete }) {
             return (
                 <div className="table-wrap">
                     <table>
@@ -438,6 +489,7 @@
                                         <td>
                                             {can(me, "users:update") && <button onClick={() => onEdit(u)}>Sửa</button>}
                                             {can(me, "roles:assign") && can(me, "roles:read") && <button onClick={() => onAssign(u)}>Vai trò</button>}
+                                            {can(me, "roles:read") && <button onClick={() => onViewPerms(u)}>Quyền</button>}
                                             {can(me, "users:update") && (
                                                 <button disabled={isSelf} title={isSelf ? "Không thể tự khóa chính mình" : ""} onClick={() => onToggleLock(u)}>
                                                     {u.status === "locked" ? "Mở khóa" : "Khóa"}
@@ -666,6 +718,7 @@
             const [roles, setRoles] = useState([]);
             const [catalog, setCatalog] = useState([]);
             const [editing, setEditing] = useState(undefined); // undefined: đóng, null: thêm mới, object: sửa
+            const [viewingUsers, setViewingUsers] = useState(null); // [Mở rộng] người dùng của vai trò
 
             const handleError = useCallback(async (err) => {
                 notify("error", err.message);
@@ -739,7 +792,11 @@
                                             {r.permissions.length === 0 && <span className="muted">(không có quyền)</span>}
                                             {r.permissions.map((p) => <span key={p} className="badge">{p}</span>)}
                                         </td>
-                                        <td>{r.userCount}</td>
+                                        <td>
+                                            {can(me, "users:read") && r.userCount > 0
+                                                ? <button onClick={() => setViewingUsers(r)} title="Xem người dùng mang vai trò này">{r.userCount}</button>
+                                                : r.userCount}
+                                        </td>
                                         <td>{r.isSystem ? <span className="badge system">Hệ thống</span> : <span className="badge">Tùy chỉnh</span>}</td>
                                         <td>
                                             {can(me, "roles:update") && <button onClick={() => setEditing(r)}>Sửa</button>}
@@ -756,6 +813,7 @@
                         <RoleModal role={editing} catalog={catalog} me={me} notify={notify} onError={handleError}
                             onClose={() => setEditing(undefined)} onSaved={onSaved} />
                     )}
+                    {viewingUsers && <RoleUsersModal role={viewingUsers} onError={handleError} onClose={() => setViewingUsers(null)} />}
                 </div>
             );
         }
@@ -867,29 +925,321 @@
             );
         }
 
+        // ===================== [Mở rộng] UserPermissionsModal: quyền hiệu lực + nguồn gốc =====================
+        function UserPermissionsModal({ user, onError, onClose }) {
+            const [perms, setPerms] = useState(null);
+            useEffect(() => {
+                (async () => {
+                    try {
+                        const { data } = await api.get(`/users/${user.id}/permissions`);
+                        setPerms(data.data);
+                    } catch (err) {
+                        onError(err);
+                        onClose();
+                    }
+                })();
+            }, [user.id]);
+
+            return (
+                <div className="modal-overlay" onClick={onClose}>
+                    <div className="modal-content wide" onClick={(e) => e.stopPropagation()}>
+                        <h3>Quyền hiệu lực của {user.fullName}</h3>
+                        {perms === null ? <p>Đang tải…</p> : perms.length === 0 ? (
+                            <p className="muted">Người dùng này không có quyền quản trị nào.</p>
+                        ) : (
+                            <div className="table-wrap">
+                                <table>
+                                    <thead><tr><th>Quyền</th><th>Mô tả</th><th>Được cấp bởi vai trò</th></tr></thead>
+                                    <tbody>
+                                        {perms.map((p) => (
+                                            <tr key={p.code}>
+                                                <td><code>{p.code}</code></td>
+                                                <td>{p.description}</td>
+                                                <td>{p.grantedBy.map((r) => <span key={r.id} className="badge">{r.name}</span>)}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                        <div className="modal-actions"><button onClick={onClose}>Đóng</button></div>
+                    </div>
+                </div>
+            );
+        }
+
+        // ===================== [Mở rộng] RoleUsersModal: người dùng mang vai trò =====================
+        function RoleUsersModal({ role, onError, onClose }) {
+            const [users, setUsers] = useState(null);
+            const [meta, setMeta] = useState({ page: 1, limit: 5, totalItems: 0, totalPages: 1 });
+            const [page, setPage] = useState(1);
+            useEffect(() => {
+                (async () => {
+                    try {
+                        const { data } = await api.get(`/roles/${role.id}/users`, { params: { page, limit: 5 } });
+                        setUsers(data.data);
+                        setMeta(data.meta);
+                    } catch (err) {
+                        onError(err);
+                        onClose();
+                    }
+                })();
+            }, [role.id, page]);
+
+            return (
+                <div className="modal-overlay" onClick={onClose}>
+                    <div className="modal-content wide" onClick={(e) => e.stopPropagation()}>
+                        <h3>Người dùng có vai trò {role.name}</h3>
+                        {users === null ? <p>Đang tải…</p> : (
+                            <div className="table-wrap">
+                                <table>
+                                    <thead><tr><th>Họ tên</th><th>Email</th><th>Trạng thái</th></tr></thead>
+                                    <tbody>
+                                        {users.length === 0 ? (
+                                            <tr><td colSpan="3" style={{ textAlign: "center" }}>Không có dữ liệu</td></tr>
+                                        ) : users.map((u) => (
+                                            <tr key={u.id}>
+                                                <td>{u.fullName}</td>
+                                                <td>{u.email}</td>
+                                                <td><span className={`badge ${u.status}`}>{u.status === "locked" ? "Đã khóa" : "Hoạt động"}</span></td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                        <div className="pagination">
+                            <span className="muted">Tổng {meta.totalItems}</span>
+                            <div>
+                                <button disabled={meta.page <= 1} onClick={() => setPage(meta.page - 1)}>Prev</button>
+                                <span> Trang {meta.page}/{meta.totalPages} </span>
+                                <button disabled={meta.page >= meta.totalPages} onClick={() => setPage(meta.page + 1)}>Next</button>
+                            </div>
+                        </div>
+                        <div className="modal-actions"><button onClick={onClose}>Đóng</button></div>
+                    </div>
+                </div>
+            );
+        }
+
+        // ===================== [Mở rộng] AuditLogPage: nhật ký thao tác =====================
+        const ACTION_LABELS = {
+            "auth.login": "Đăng nhập",
+            "auth.login_failed": "Đăng nhập sai",
+            "auth.logout": "Đăng xuất",
+            "auth.refresh_reuse": "Refresh token bị dùng lại",
+            "me.update": "Tự sửa hồ sơ",
+            "me.password_change": "Đổi mật khẩu",
+            "user.create": "Tạo người dùng",
+            "user.update": "Sửa người dùng",
+            "user.lock": "Khóa tài khoản",
+            "user.unlock": "Mở khóa tài khoản",
+            "user.delete": "Xóa người dùng",
+            "user.role_assign": "Gán vai trò",
+            "user.role_remove": "Gỡ vai trò",
+            "role.create": "Tạo vai trò",
+            "role.update": "Sửa vai trò",
+            "role.delete": "Xóa vai trò",
+            "role.permissions_replace": "Thay bộ quyền",
+        };
+        const fmtDetails = (d) => (d ? Object.entries(d).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") || "—" : v}`).join("; ") : "");
+
+        function AuditLogPage({ notify, reloadMe }) {
+            const [logs, setLogs] = useState([]);
+            const [meta, setMeta] = useState({ page: 1, limit: 10, totalItems: 0, totalPages: 1 });
+            const [page, setPage] = useState(1);
+            const [limit, setLimit] = useState(10);
+            const [action, setAction] = useState("");
+
+            const fetchLogs = useCallback(async () => {
+                const params = { page, limit };
+                if (action) params.action = action;
+                try {
+                    const { data } = await api.get("/audit-logs", { params });
+                    setLogs(data.data);
+                    setMeta(data.meta);
+                } catch (err) {
+                    notify("error", err.message);
+                    if (err.status === 403) { try { await reloadMe(); } catch { /* 401 do interceptor xử lý */ } }
+                }
+            }, [page, limit, action, notify, reloadMe]);
+
+            useEffect(() => { fetchLogs(); }, [fetchLogs]);
+
+            return (
+                <div>
+                    <div className="toolbar">
+                        <select value={action} onChange={(e) => { setAction(e.target.value); setPage(1); }} aria-label="Lọc hành động">
+                            <option value="">Tất cả hành động</option>
+                            <option value="auth.">Đăng nhập / đăng xuất</option>
+                            <option value="me.">Tự sửa hồ sơ / mật khẩu</option>
+                            <option value="user.">Người dùng</option>
+                            <option value="role.">Vai trò</option>
+                        </select>
+                        <button onClick={fetchLogs}>Tải lại</button>
+                    </div>
+                    <div className="table-wrap">
+                        <table>
+                            <thead><tr><th>Thời gian</th><th>Người thực hiện</th><th>Hành động</th><th>Đối tượng</th><th>Chi tiết</th><th>IP</th></tr></thead>
+                            <tbody>
+                                {logs.length === 0 ? (
+                                    <tr><td colSpan="6" style={{ textAlign: "center" }}>Không có dữ liệu</td></tr>
+                                ) : logs.map((l) => (
+                                    <tr key={l.id}>
+                                        <td style={{ whiteSpace: "nowrap" }}>{fmtDate(l.createdAt)}</td>
+                                        <td>{l.actor.email || <span className="muted">(không xác định)</span>}</td>
+                                        <td><span className={`badge ${l.action.includes("failed") || l.action.includes("reuse") ? "locked" : ""}`}>{ACTION_LABELS[l.action] || l.action}</span></td>
+                                        <td>{l.target?.label || "—"}</td>
+                                        <td className="muted">{fmtDetails(l.details)}</td>
+                                        <td className="muted">{l.ip || "—"}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                    <Pagination meta={meta} limit={limit} onPageChange={setPage} onLimitChange={(n) => { setLimit(n); setPage(1); }} />
+                </div>
+            );
+        }
+
         // ===================== MyProfile =====================
-        function MyProfile({ me }) {
+        function MyProfile({ me, notify, reloadMe, onLogoutAll }) {
+            // [Mở rộng] PATCH /me – sửa họ tên, số điện thoại
+            const [editing, setEditing] = useState(false);
+            const [form, setForm] = useState({ fullName: me.fullName, phone: me.phone || "" });
+            const [errors, setErrors] = useState({});
+            // [Mở rộng] PUT /me/password – đổi mật khẩu
+            const [pw, setPw] = useState({ currentPassword: "", newPassword: "", confirm: "" });
+            const [pwErrors, setPwErrors] = useState({});
+            const [saving, setSaving] = useState(false);
+
+            const fieldErrorsOf = (err) => {
+                const out = {};
+                err.details.forEach((d) => { if (d.field && !out[d.field]) out[d.field] = d.message; });
+                return out;
+            };
+
+            const saveProfile = async (ev) => {
+                ev.preventDefault();
+                const e = {};
+                if (form.fullName.trim().length < 2) e.fullName = "Họ tên phải có ít nhất 2 ký tự";
+                else if (form.fullName.trim().length > 100) e.fullName = "Họ tên tối đa 100 ký tự";
+                if (form.phone.trim() && !PHONE_RE.test(form.phone.trim())) e.phone = "Số điện thoại theo định dạng +84912345678";
+                setErrors(e);
+                if (Object.keys(e).length) return;
+                const clean = { fullName: form.fullName.trim(), phone: form.phone.trim() || null };
+                const changed = Object.fromEntries(Object.entries(clean).filter(([k, v]) => v !== (me[k] ?? null)));
+                setSaving(true);
+                try {
+                    if (Object.keys(changed).length) {
+                        await api.patch("/me", changed);
+                        await reloadMe();
+                        notify("success", "Đã cập nhật hồ sơ.");
+                    }
+                    setEditing(false);
+                } catch (err) {
+                    const fe = fieldErrorsOf(err);
+                    setErrors(fe);
+                    if (!Object.keys(fe).length) notify("error", err.message);
+                } finally {
+                    setSaving(false);
+                }
+            };
+
+            const changePassword = async (ev) => {
+                ev.preventDefault();
+                const e = {};
+                if (!pw.currentPassword) e.currentPassword = "Nhập mật khẩu hiện tại";
+                if (!PASSWORD_RE.test(pw.newPassword)) e.newPassword = "Mật khẩu tối thiểu 8 ký tự, có chữ hoa, chữ số và ký tự đặc biệt";
+                else if (pw.newPassword === pw.currentPassword) e.newPassword = "Mật khẩu mới phải khác mật khẩu hiện tại";
+                if (pw.confirm !== pw.newPassword) e.confirm = "Mật khẩu nhập lại không khớp";
+                setPwErrors(e);
+                if (Object.keys(e).length) return;
+                setSaving(true);
+                try {
+                    await api.put("/me/password", { currentPassword: pw.currentPassword, newPassword: pw.newPassword }); // 204
+                    setPw({ currentPassword: "", newPassword: "", confirm: "" });
+                    notify("success", "Đã đổi mật khẩu. Các thiết bị khác đã bị đăng xuất.");
+                } catch (err) {
+                    const fe = fieldErrorsOf(err);
+                    setPwErrors(fe);
+                    if (!Object.keys(fe).length) notify("error", err.message); // vd. 429 sai quá nhiều lần
+                } finally {
+                    setSaving(false);
+                }
+            };
+
+            const logoutAll = () => {
+                if (window.confirm("Đăng xuất khỏi TẤT CẢ thiết bị (kể cả thiết bị này)?")) onLogoutAll();
+            };
+
+            const pwField = (key, label, autoComplete) => (
+                <div className="field">
+                    <label htmlFor={`pw-${key}`}>{label}</label>
+                    <input id={`pw-${key}`} type="password" autoComplete={autoComplete} value={pw[key]}
+                        onChange={(e) => setPw({ ...pw, [key]: e.target.value })} />
+                    {pwErrors[key] && <p className="error">{pwErrors[key]}</p>}
+                </div>
+            );
+
             return (
                 <div className="profile">
-                    <table>
-                        <tbody>
-                            <tr><th>Họ tên</th><td>{me.fullName}</td></tr>
-                            <tr><th>Email</th><td>{me.email}</td></tr>
-                            <tr><th>Số điện thoại</th><td>{me.phone || "—"}</td></tr>
-                            <tr><th>Trạng thái</th><td><span className={`badge ${me.status}`}>{me.status === "active" ? "Hoạt động" : me.status}</span></td></tr>
-                            <tr><th>Vai trò</th><td>{me.roles.length ? me.roles.map((r) => <span key={r.id} className="badge">{r.name}</span>) : "—"}</td></tr>
-                            <tr>
-                                <th>Quyền hiệu lực</th>
-                                <td>
-                                    {me.permissions.length
-                                        ? me.permissions.map((p) => <span key={p} className="badge">{p}</span>)
-                                        : <span className="muted">Bạn chưa có quyền quản trị nào.</span>}
-                                </td>
-                            </tr>
-                            <tr><th>Đăng nhập lần cuối</th><td>{fmtDate(me.lastLoginAt)}</td></tr>
-                            <tr><th>Ngày tạo</th><td>{fmtDate(me.createdAt)}</td></tr>
-                        </tbody>
-                    </table>
+                    {!editing ? (
+                        <table>
+                            <tbody>
+                                <tr><th>Họ tên</th><td>{me.fullName}</td></tr>
+                                <tr><th>Email</th><td>{me.email}</td></tr>
+                                <tr><th>Số điện thoại</th><td>{me.phone || "—"}</td></tr>
+                                <tr><th>Trạng thái</th><td><span className={`badge ${me.status}`}>{me.status === "active" ? "Hoạt động" : me.status}</span></td></tr>
+                                <tr><th>Vai trò</th><td>{me.roles.length ? me.roles.map((r) => <span key={r.id} className="badge">{r.name}</span>) : "—"}</td></tr>
+                                <tr>
+                                    <th>Quyền hiệu lực</th>
+                                    <td>
+                                        {me.permissions.length
+                                            ? me.permissions.map((p) => <span key={p} className="badge">{p}</span>)
+                                            : <span className="muted">Bạn chưa có quyền quản trị nào.</span>}
+                                    </td>
+                                </tr>
+                                <tr><th>Đăng nhập lần cuối</th><td>{fmtDate(me.lastLoginAt)}</td></tr>
+                                <tr><th>Ngày tạo</th><td>{fmtDate(me.createdAt)}</td></tr>
+                            </tbody>
+                        </table>
+                    ) : (
+                        <form onSubmit={saveProfile} noValidate style={{ maxWidth: 460 }}>
+                            <h3>Sửa hồ sơ</h3>
+                            <p className="muted">Email, trạng thái và vai trò do quản trị viên quản lý.</p>
+                            <div className="field">
+                                <label htmlFor="p-fullName">Họ tên *</label>
+                                <input id="p-fullName" value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} />
+                                {errors.fullName && <p className="error">{errors.fullName}</p>}
+                            </div>
+                            <div className="field">
+                                <label htmlFor="p-phone">Số điện thoại</label>
+                                <input id="p-phone" value={form.phone} placeholder="+84912345678" onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+                                {errors.phone && <p className="error">{errors.phone}</p>}
+                            </div>
+                            <div className="modal-actions">
+                                <button className="primary" type="submit" disabled={saving}>{saving ? "Đang lưu…" : "Lưu"}</button>
+                                <button type="button" onClick={() => { setEditing(false); setErrors({}); setForm({ fullName: me.fullName, phone: me.phone || "" }); }}>Hủy</button>
+                            </div>
+                        </form>
+                    )}
+                    {!editing && (
+                        <div className="toolbar" style={{ marginTop: 12 }}>
+                            <button onClick={() => setEditing(true)}>Sửa hồ sơ</button>
+                            <button onClick={logoutAll}>Đăng xuất mọi thiết bị</button>
+                        </div>
+                    )}
+
+                    <form onSubmit={changePassword} noValidate style={{ maxWidth: 460, marginTop: 24 }}>
+                        <h3>Đổi mật khẩu</h3>
+                        {pwField("currentPassword", "Mật khẩu hiện tại *", "current-password")}
+                        {pwField("newPassword", "Mật khẩu mới *", "new-password")}
+                        {pwField("confirm", "Nhập lại mật khẩu mới *", "new-password")}
+                        <div className="modal-actions">
+                            <button className="primary" type="submit" disabled={saving}>Đổi mật khẩu</button>
+                        </div>
+                    </form>
                 </div>
             );
         }
